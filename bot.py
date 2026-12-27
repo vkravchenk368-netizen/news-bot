@@ -2,16 +2,16 @@ import os
 import json
 import re
 import urllib.request
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
+GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
 CHANNEL_ID = "@nashe_verkhivtsevo"
 STATE_FILE = "state.json"
 
 KYIV_TZ = timezone(timedelta(hours=2))
-
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -22,11 +22,9 @@ def load_state():
             pass
     return {}
 
-
 def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
-
 
 def fetch_url(url, timeout=15):
     req = urllib.request.Request(
@@ -36,10 +34,10 @@ def fetch_url(url, timeout=15):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
 
-
 def get_oda_news(limit=6):
+    url = "https://" + "t.me" + "/s/dnipropetrovskaODA"
     try:
-        html = fetch_url("https://t.me")
+        html = fetch_url(url)
         blocks = re.findall(
             r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
             html,
@@ -57,7 +55,6 @@ def get_oda_news(limit=6):
         print("ODA fetch error:", e)
         return ""
 
-
 def get_rss_titles(url, limit=12):
     try:
         xml_data = fetch_url(url)
@@ -72,9 +69,35 @@ def get_rss_titles(url, limit=12):
         print("RSS fetch error:", url, e)
         return ""
 
+def find_working_model():
+    host = "generativelanguage" + ".googleapis.com"
+    list_url = "https://" + host + "/v1beta/models?key=" + GEMINI_API_KEY
+    bad_words = ["tts", "audio", "image", "vision", "embedding", "aqa", "learnlm", "2.5-pro"]
+    try:
+        raw = fetch_url(list_url, timeout=15)
+        data = json.loads(raw)
+        candidates = []
+        for m in data.get("models", []):
+            name = m.get("name", "").replace("models/", "")
+            low = name.lower()
+            methods = m.get("supportedGenerationMethods", [])
+            if "generateContent" in methods and "flash" in low:
+                if not any(b in low for b in bad_words):
+                    candidates.append(name)
+        print("Text flash models:", candidates)
+        if candidates:
+            return candidates[0]
+    except Exception as e:
+        print("Model list error:", e)
+    return "gemini-2.5-flash"
 
 def ask_gemini(prompt):
-    url = f"https://googleapis.com{GEMINI_API_KEY}"
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is empty!")
+    model_name = find_working_model()
+    host = "generativelanguage" + ".googleapis.com"
+    path = "/v1beta/models/" + model_name + ":generateContent?key=" + GEMINI_API_KEY
+    url = "https://" + host + path
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.4}
@@ -86,31 +109,43 @@ def ask_gemini(prompt):
         headers={"Content-Type": "application/json"},
         method="POST"
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        return res["candidates"][0]["content"]["parts"][0]["text"].strip()
-
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            return res["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except urllib.error.HTTPError as e:
+        print("Gemini HTTP", e.code, e.read().decode("utf-8", errors="ignore"))
+        raise
 
 def send_telegram(text):
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHANNEL_ID,
-        "text": text,
-        "disable_web_page_preview": True
-    }
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is empty!")
+    host = "api.telegram" + ".org"
+    url = "https://" + host + "/bot" + BOT_TOKEN + "/sendMessage"
+    chunks = [text[i:i+3900] for i in range(0, len(text), 3900)]
+    for part in chunks:
+        payload = {
+            "chat_id": CHANNEL_ID,
+            "text": part,
+            "disable_web_page_preview": True
+        }
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            print("Telegram HTTP", e.code, e.read().decode("utf-8", errors="ignore"))
+            raise
 
 def build_morning_post():
     oda = get_oda_news(limit=6)
+    channel_link = "https://" + "t.me" + "/nashe_verkhivtsevo"
     prompt = f"""Ти адміністратор міського Telegram-каналу міста Верхівцеве (Дніпропетровська область) «НАШЕ ВЕРХІВЦЕВЕ».
 Напиши ранковий пост-привітання та оперативне зведення за ніч на основі офіційних повідомлень Дніпропетровської ОВА нижче.
 
@@ -123,18 +158,20 @@ def build_morning_post():
 - Використовуй емодзі для візуального розділення блоків, без зайвої води.
 - Не використовуй Markdown-зірочки (**) чи решітки (#), пиши чистим текстом з емодзі.
 - В самому кінці обов'язково додай рівно цей рядок:
-👉 Підписатися на НАШЕ ВЕРХІВЦЕВЕ: https://t.me
+👉 Підписатися на НАШЕ ВЕРХІВЦЕВЕ: {channel_link}
 
 Офіційні дані ОВА:
 {oda if oda else "Ніч у громаді та області минула без надзвичайних повідомлень у стрічці ОВА."}
 """
     return ask_gemini(prompt)
 
-
 def build_evening_post():
     oda = get_oda_news(limit=8)
-    ua_news = get_rss_titles("https://ukrinform.ua", limit=15)
-    suspilne = get_rss_titles("https://suspilne.media", limit=15)
+    ukrinform_url = "https://" + "www.ukrinform.ua" + "/rss/block-lastnews"
+    suspilne_url = "https://" + "suspilne.media" + "/rss/all.rss"
+    ua_news = get_rss_titles(ukrinform_url, limit=15)
+    suspilne = get_rss_titles(suspilne_url, limit=15)
+    channel_link = "https://" + "t.me" + "/nashe_verkhivtsevo"
 
     prompt = f"""Ти адміністратор міського Telegram-каналу міста Верхівцеве (Дніпропетровська область) «НАШЕ ВЕРХІВЦЕВЕ».
 Напиши вечірній підсумок дня для жителів міста на основі свіжих новин нижче.
@@ -151,7 +188,7 @@ def build_evening_post():
 - СУВОРО ЗАБОРОНЕНО ставити питання підписникам у кінці посту!
 - Не використовуй Markdown-зірочки (**) чи решітки (#), пиши чистим текстом з емодзі.
 - В самому кінці обов'язково додай рівно цей рядок:
-👉 Підписатися на НАШЕ ВЕРХІВЦЕВЕ: https://t.me
+👉 Підписатися на НАШЕ ВЕРХІВЦЕВЕ: {channel_link}
 
 Дані ОВА:
 {oda}
@@ -164,16 +201,17 @@ def build_evening_post():
 """
     return ask_gemini(prompt)
 
-
 def main():
     now = datetime.now(KYIV_TZ)
     today_str = now.strftime("%Y-%m-%d")
     current_minutes = now.hour * 60 + now.minute
     state = load_state()
 
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
     # Утреннее окно: 08:30 (510 мин) - 09:25 (565 мин)
     morning_key = f"morning_{today_str}"
-    if 510 <= current_minutes <= 565 and not state.get(morning_key):
+    if (is_manual and now.hour < 15) or (510 <= current_minutes <= 565 and not state.get(morning_key)):
         text = build_morning_post()
         send_telegram(text)
         state[morning_key] = True
@@ -183,7 +221,7 @@ def main():
 
     # Вечернее окно: 21:00 (1260 мин) - 21:55 (1315 мин)
     evening_key = f"evening_{today_str}"
-    if 1260 <= current_minutes <= 1315 and not state.get(evening_key):
+    if (is_manual and now.hour >= 15) or (1260 <= current_minutes <= 1315 and not state.get(evening_key)):
         text = build_evening_post()
         send_telegram(text)
         state[evening_key] = True
@@ -192,7 +230,6 @@ def main():
         return
 
     print(f"No post needed at {now.strftime('%H:%M')} Kyiv time.")
-
 
 if __name__ == "__main__":
     main()
