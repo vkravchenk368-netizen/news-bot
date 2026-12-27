@@ -34,10 +34,10 @@ def fetch_url(url, timeout=15):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
 
-def get_oda_news(limit=6):
+def get_oda_news(limit=5):
     url = "https://" + "t.me" + "/s/dnipropetrovskaODA"
     try:
-        html = fetch_url(url)
+        html = fetch_url(url, timeout=12)
         blocks = re.findall(
             r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
             html,
@@ -49,15 +49,15 @@ def get_oda_news(limit=6):
             clean = re.sub(r"<[^>]+>", "", clean)
             clean = clean.strip()
             if clean:
-                posts.append(clean)
+                posts.append(clean[:600])
         return "\n---\n".join(posts)
     except Exception as e:
         print("ODA fetch error:", e)
         return ""
 
-def get_rss_titles(url, limit=12):
+def get_rss_titles(url, limit=8):
     try:
-        xml_data = fetch_url(url)
+        xml_data = fetch_url(url, timeout=12)
         root = ET.fromstring(xml_data)
         titles = []
         for item in root.findall(".//item")[:limit]:
@@ -69,32 +69,36 @@ def get_rss_titles(url, limit=12):
         print("RSS fetch error:", url, e)
         return ""
 
-def find_working_model():
+def find_fast_model():
     host = "generativelanguage" + ".googleapis.com"
     list_url = "https://" + host + "/v1beta/models?key=" + GEMINI_API_KEY
-    bad_words = ["tts", "audio", "image", "vision", "embedding", "aqa", "learnlm", "2.5-pro"]
+    bad_words = ["tts", "audio", "image", "vision", "embedding", "aqa", "learnlm", "2.5-pro", "omni"]
     try:
-        raw = fetch_url(list_url, timeout=15)
+        raw = fetch_url(list_url, timeout=12)
         data = json.loads(raw)
-        candidates = []
+        lite_models = []
+        flash_models = []
         for m in data.get("models", []):
             name = m.get("name", "").replace("models/", "")
             low = name.lower()
             methods = m.get("supportedGenerationMethods", [])
             if "generateContent" in methods and "flash" in low:
                 if not any(b in low for b in bad_words):
-                    candidates.append(name)
-        print("Text flash models:", candidates)
-        if candidates:
-            return candidates[0]
+                    if "lite" in low:
+                        lite_models.append(name)
+                    else:
+                        flash_models.append(name)
+        chosen = lite_models[0] if lite_models else (flash_models[0] if flash_models else "gemini-2.5-flash-lite")
+        print("Selected fast model:", chosen)
+        return chosen
     except Exception as e:
         print("Model list error:", e)
-    return "gemini-2.5-flash"
+    return "gemini-2.5-flash-lite"
 
 def ask_gemini(prompt):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is empty!")
-    model_name = find_working_model()
+    model_name = find_fast_model()
     host = "generativelanguage" + ".googleapis.com"
     path = "/v1beta/models/" + model_name + ":generateContent?key=" + GEMINI_API_KEY
     url = "https://" + host + path
@@ -110,7 +114,7 @@ def ask_gemini(prompt):
         method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             res = json.loads(resp.read().decode("utf-8"))
             return res["candidates"][0]["content"]["parts"][0]["text"].strip()
     except urllib.error.HTTPError as e:
@@ -144,7 +148,7 @@ def send_telegram(text):
             raise
 
 def build_morning_post():
-    oda = get_oda_news(limit=6)
+    oda = get_oda_news(limit=5)
     channel_link = "https://" + "t.me" + "/nashe_verkhivtsevo"
     prompt = f"""Ти адміністратор міського Telegram-каналу міста Верхівцеве (Дніпропетровська область) «НАШЕ ВЕРХІВЦЕВЕ».
 Напиши ранковий пост-привітання та оперативне зведення за ніч на основі офіційних повідомлень Дніпропетровської ОВА нижче.
@@ -166,11 +170,11 @@ def build_morning_post():
     return ask_gemini(prompt)
 
 def build_evening_post():
-    oda = get_oda_news(limit=8)
+    oda = get_oda_news(limit=5)
     ukrinform_url = "https://" + "www.ukrinform.ua" + "/rss/block-lastnews"
     suspilne_url = "https://" + "suspilne.media" + "/rss/all.rss"
-    ua_news = get_rss_titles(ukrinform_url, limit=15)
-    suspilne = get_rss_titles(suspilne_url, limit=15)
+    ua_news = get_rss_titles(ukrinform_url, limit=8)
+    suspilne = get_rss_titles(suspilne_url, limit=8)
     channel_link = "https://" + "t.me" + "/nashe_verkhivtsevo"
 
     prompt = f"""Ти адміністратор міського Telegram-каналу міста Верхівцеве (Дніпропетровська область) «НАШЕ ВЕРХІВЦЕВЕ».
