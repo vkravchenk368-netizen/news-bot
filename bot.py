@@ -69,57 +69,41 @@ def get_rss_titles(url, limit=8):
         print("RSS fetch error:", url, e)
         return ""
 
-def find_fast_model():
-    host = "generativelanguage" + ".googleapis.com"
-    list_url = "https://" + host + "/v1beta/models?key=" + GEMINI_API_KEY
-    bad_words = ["tts", "audio", "image", "vision", "embedding", "aqa", "learnlm", "2.5-pro", "omni"]
-    try:
-        raw = fetch_url(list_url, timeout=12)
-        data = json.loads(raw)
-        lite_models = []
-        flash_models = []
-        for m in data.get("models", []):
-            name = m.get("name", "").replace("models/", "")
-            low = name.lower()
-            methods = m.get("supportedGenerationMethods", [])
-            if "generateContent" in methods and "flash" in low:
-                if not any(b in low for b in bad_words):
-                    if "lite" in low:
-                        lite_models.append(name)
-                    else:
-                        flash_models.append(name)
-        chosen = lite_models[0] if lite_models else (flash_models[0] if flash_models else "gemini-2.5-flash-lite")
-        print("Selected fast model:", chosen)
-        return chosen
-    except Exception as e:
-        print("Model list error:", e)
-    return "gemini-2.5-flash-lite"
-
 def ask_gemini(prompt):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is empty!")
-    model_name = find_fast_model()
     host = "generativelanguage" + ".googleapis.com"
-    path = "/v1beta/models/" + model_name + ":generateContent?key=" + GEMINI_API_KEY
-    url = "https://" + host + path
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.35}
-    }
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-            return res["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except urllib.error.HTTPError as e:
-        print("Gemini HTTP", e.code, e.read().decode("utf-8", errors="ignore"))
-        raise
+    models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    last_err = None
+
+    for model_name in models_to_try:
+        path = "/v1beta/models/" + model_name + ":generateContent?key=" + GEMINI_API_KEY
+        url = "https://" + host + path
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.35,
+                "maxOutputTokens": 2048
+            }
+        }
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                text = res["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if len(text) >= 50:
+                    return text
+        except Exception as e:
+            print(f"Model {model_name} error:", e)
+            last_err = e
+
+    raise RuntimeError(f"Failed to generate valid text: {last_err}")
 
 def send_telegram(text):
     if not BOT_TOKEN:
