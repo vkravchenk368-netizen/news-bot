@@ -220,9 +220,9 @@ def main():
 
     is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
-    # Утреннее окно: 08:30 (510 мин) - 09:25 (565 мин)
+    # Утреннее окно: 07:50 (470 мин) - 08:55 (535 мин)
     morning_key = f"morning_{today_str}"
-    if (is_manual and now.hour < 15) or (510 <= current_minutes <= 565 and not state.get(morning_key)):
+    if (is_manual and now.hour < 15) or (470 <= current_minutes <= 535 and not state.get(morning_key)):
         text = build_morning_post()
         send_telegram(text)
         state[morning_key] = True
