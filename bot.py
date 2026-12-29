@@ -69,14 +69,34 @@ def get_rss_titles(url, limit=8):
         print("RSS fetch error:", url, e)
         return ""
 
+def get_available_models():
+    host = "generativelanguage" + ".googleapis.com"
+    list_url = "https://" + host + "/v1beta/models?key=" + GEMINI_API_KEY
+    bad_words = ["tts", "audio", "image", "vision", "embedding", "aqa", "learnlm", "omni", "thinking", "exp", "preview"]
+    models = []
+    try:
+        raw = fetch_url(list_url, timeout=12)
+        data = json.loads(raw)
+        for m in data.get("models", []):
+            name = m.get("name", "").replace("models/", "")
+            low = name.lower()
+            methods = m.get("supportedGenerationMethods", [])
+            if "generateContent" in methods and "flash" in low:
+                if not any(b in low for b in bad_words):
+                    models.append(name)
+    except Exception as e:
+        print("Model list error:", e)
+    return models if models else ["gemini-2.0-flash", "gemini-1.5-flash"]
+
 def ask_gemini(prompt):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is empty!")
     host = "generativelanguage" + ".googleapis.com"
-    models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    models_to_try = get_available_models()
     last_err = None
 
     for model_name in models_to_try:
+        print("Trying model:", model_name)
         path = "/v1beta/models/" + model_name + ":generateContent?key=" + GEMINI_API_KEY
         url = "https://" + host + path
         payload = {
@@ -97,8 +117,10 @@ def ask_gemini(prompt):
             with urllib.request.urlopen(req, timeout=60) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 text = res["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if len(text) >= 50:
+                if len(text) >= 60:
                     return text
+                else:
+                    print(f"Model {model_name} returned too short text:", text)
         except Exception as e:
             print(f"Model {model_name} error:", e)
             last_err = e
